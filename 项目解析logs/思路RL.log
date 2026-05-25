@@ -1,0 +1,104 @@
+  Prompt-R1 的 RL 实现思路
+
+  核心思想
+
+  Prompt-R1 训练一个小模型（如 Qwen3-4B）学会给大模型（如 mimo-v2.5-pro）写更好的 prompt，通过多轮对话交互来提升大模型的任务表现。
+
+  算法：GRPO (Group Relative Policy Optimization)
+
+  GRPO 是 REINFORCE 的变体，不需要 Critic/Value 网络：
+
+  1. 对同一个问题，采样 N 个不同回答 (n_repeat=5)
+  2. 用规则打分得到每个回答的 reward
+  3. 同组内做标准化: advantage = (reward - mean) / std
+  4. 用 PPO-clip 的方式更新策略
+
+  与 PPO 的区别：不需要训练额外的 Critic 网络，节省显存和计算。
+
+  训练流程 (每一步)
+
+  ┌─────────────────────────────────────────────────────────────────┐
+  │  1. Rollout (多轮生成)                                           │
+  │                                                                  │
+  │  数据: QA 问题 batch (train_batch_size=128)                       │
+  │  每个问题重复 n_repeat=5 次 → 共 640 个样本                       │
+  │                                                                  │
+  │  对每个样本, 小模型最多交互 max_turns=5 轮:                        │
+  │                                                                  │
+  │    小模型 <think>...</think>                                      │
+  │    小模型 <interaction_prompt>{"prompt":"..."}</interaction_prompt>│
+  │         ↓                                                        │
+  │    调用大模型 API (mimo-v2.5-pro) 得到回答                         │
+  │         ↓                                                        │
+  │    拼接 <interaction_response>回答</interaction_response>         │
+  │         ↓                                                        │
+  │    小模型继续生成下一轮...                                         │
+  │         ↓                                                        │
+  │    最终: 小模型 <think>...</think><answer>答案</answer>    │
+  │                                                                  │
+  │  2. Reward 计算                                                   │
+  │                                                                  │
+  │  reward = format_reward + answer_reward                          │
+  │                                                                  │
+  │  format_reward (格式奖励):                                        │
+  │    - 中间轮: <think> + <interaction_prompt> 格式正确 → +0.4/轮     │
+  │    - 最终轮: 有 <answer> 标签 → +0.25                            │
+  │    - answer 内容非空 → +0.25                                      │
+  │    - 完整 <think> + <answer> 格式 → +0.1                           │
+  │                                                                  │
+  │  answer_reward (答案奖励):                                        │
+  │    - 提取 <answer> 中的内容                                       │
+  │    - 与 ground truth 计算 F1 score                                │
+  │    - 只在有 <answer> 标签时才计算                                  │
+  │                                                                  │
+  │  3. Advantage 计算 (GRPO)                                         │
+  │                                                                  │
+  │  对同一问题的 n_repeat 个样本:                                     │
+  │    advantage[i] = (score[i] - mean(group)) / std(group)           │
+  │                                                                  │
+  │  4. Action Mask (关键设计)                                        │
+  │                                                                  │
+  │  区分两类 token:                                                  │
+  │    action_mask=1: 小模型自己生成的 token (参与梯度更新)             │
+  │    action_mask=0: 工具返回/系统模板拼接的 token (不参与更新)        │
+  │                                                                  │
+  │  5. 策略更新                                                      │
+  │                                                                  │
+  │  用 PPO-clip 方式更新:                                            │
+  │    ratio = exp(new_logprob - old_logprob)                         │
+  │    loss = -min(ratio * A, clip(ratio, 1-ε, 1+ε) * A)            │
+  │                                                                  │
+  │  KL 约束 (use_kl_loss=True, coef=0.001):                         │
+  │    KL(current || reference) 作为额外 loss 项                      │
+  │    防止策略偏离太远                                                │
+  │                                                                  │
+  │  6. 参考模型 (Reference Policy)                                   │
+  │    - 一份冻结的初始模型权重                                        │
+  │    - 用于计算 KL 散度, 约束训练稳定性                              │
+  └─────────────────────────────────────────────────────────────────┘
+
+  架构总结
+
+  ┌───────────────────┬──────────────┬───────────────────────────────────────┐
+  │       组件        │     角色     │                 说明                  │
+  ├───────────────────┼──────────────┼───────────────────────────────────────┤
+  │ 小模型 (Qwen3-4B) │ 策略网络     │ 学习生成 prompt, 通过 FSDP 分布式训练 │
+  ├───────────────────┼──────────────┼───────────────────────────────────────┤
+  │ 大模型 (API)      │ 环境         │ 接收小模型的 prompt, 返回回答         │
+  ├───────────────────┼──────────────┼───────────────────────────────────────┤
+  │ vLLM              │ Rollout 引擎 │ 高效推理生成                          │
+  ├───────────────────┼──────────────┼───────────────────────────────────────┤
+  │ Ray               │ 调度器       │ 管理分布式 worker                     │
+  ├───────────────────┼──────────────┼───────────────────────────────────────┤
+  │ FSDP              │ 模型并行     │ 分片训练参数                          │
+  ├───────────────────┼──────────────┼───────────────────────────────────────┤
+  │ Reward            │ 规则打分     │ 格式 + 答案正确性                     │
+  └───────────────────┴──────────────┴───────────────────────────────────────┘
+
+  关键配置解读
+
+  n_repeat=5          → 每个问题采样 5 个回答 (GRPO 组大小)
+  max_turns=5         → 最多 5 轮 prompt 交互
+  use_kl_loss=True    → 用 KL loss 约束 (而非 KL in reward)
+  kl_loss_coef=0.001  → KL 约束强度
+  ref.param_offload=True → 参考模型参数 offload 到 CPU 省显存

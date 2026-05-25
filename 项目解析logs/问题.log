@@ -1,0 +1,2 @@
+pip3 install flash-attn==2.7.4.post1  # Download: https://github.com/Dao-AILab/flash-attention/releases
+这个命令执行不了，到时候放到run.sh试试？

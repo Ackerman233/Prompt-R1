@@ -1,0 +1,68 @@
+  一、Dataset 中的 QA 数据实际长什么样
+  
+  训练数据 dataset/train_data/train.parquet 共 40960 条，来源全是 hotpotqa/hotpot_qa（多跳问答）。
+
+  每条数据有 4 个字段：
+
+  data_source: "hotpotqa/hotpot_qa"
+  ability:     "multihop_qa"
+  prompt:      [{"role": "user", "content": "...QA问题+指令模板..."}]
+  reward_model: {"ground_truth": ["Emma Thompson", "Dame Emma Thompson"], "style": "rule"}
+
+  具体示例 1 — 多跳 QA:
+  问题: "Who was the screenwriter for Wit?"
+  ground_truth: ["Emma Thompson", "Dame Emma Thompson"]
+
+  具体示例 2 — 多跳 QA:
+  问题: "What genre is Los Tipitos?"
+  ground_truth: ["rock music", "rock and roll", "rock", "Rock"]
+
+  评估集 有更多类型：
+  hotpot.parquet          — 多跳问答, gt: ["SARS coronavirus"]
+  MathQA_ood.parquet      — 数学题,   gt: ["5.6"]
+  Xsum_ood.parquet        — 摘要任务, gt: [长文本...]
+  BookSum.parquet         — 书评摘要, gt: [长文本...]
+  WritingPrompts.parquet  — 创意写作, gt: [长文本...]
+
+  ---
+  二、数据如何传递给小模型
+  
+  Step 1: parquet → messages 格式
+
+  agent_rl_dataset.py:48-75 的 _build_messages() 从 parquet 取出 prompt 字段：
+
+  # parquet 中存储的格式
+  row = {
+      "prompt": [{"role": "user", "content": "Question: Who was..."}],
+      "reward_model": {"ground_truth": [...], "style": "rule"},
+      ...
+  }
+
+  # _build_messages 直接取出 messages 列表
+  messages = example.pop("prompt")
+  # → [{"role": "user", "content": "Question: Who was the screenwriter for Wit?\n..."}]
+
+  Step 2: messages → tokenizer → input_ids
+
+  agent_rl_dataset.py:86-89 用 Qwen3 的 chat template 格式化：
+
+  # 带 tool 描述的 chat template
+  raw_prompt = tokenizer.apply_chat_template(
+      messages,
+      tools=self.tools,  # 包含 prompt 工具的 JSON schema
+      add_generation_prompt=True,
+      tokenize=False
+  )
+
+  生成的 raw_prompt 大致如下（Qwen3 chatml 格式）：
+
+  <|im_start|>system
+  # Tools
+
+  You may call one or more functions to assist with the user query.
+
+  You are provided with function signatures within <tools></tools>
+  <tools>
+  {"type": "function", "function": {"name": "prompt", "description": "Give an explanation of the question in detail.", "parameters": {"type": "object",
+  "properties": {"prompt": {"type": "string", "description": "Give question and its explanation"}}, "required": ["prompt"]}}}
+  </tools>

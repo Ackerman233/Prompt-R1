@@ -26,10 +26,13 @@ from transformers import (
     AutoConfig,
     AutoModelForCausalLM,
     AutoModelForTokenClassification,
-    AutoModelForVision2Seq,
     AutoTokenizer,
     GenerationConfig,
 )
+try:
+    from transformers import AutoModelForVision2Seq
+except ImportError:
+    AutoModelForVision2Seq = None
 
 try:
     # for torch 2.5+
@@ -209,6 +212,8 @@ def convert_fsdp_checkpoints_to_hfmodels():
     elif "ForCausalLM" in config.architectures[0]:
         auto_model = AutoModelForCausalLM
     elif "ForConditionalGeneration" in config.architectures[0]:
+        if AutoModelForVision2Seq is None:
+            raise ImportError("AutoModelForVision2Seq is not available in this transformers version")
         auto_model = AutoModelForVision2Seq
     else:
         raise NotImplementedError(f"Unknown architecture {config['architectures']}")
@@ -419,6 +424,8 @@ def convert_megatron_checkpoints_to_hfmodels():
     elif "ForCausalLM" in config.architectures[0]:
         auto_model = AutoModelForCausalLM
     elif "ForConditionalGeneration" in config.architectures[0]:
+        if AutoModelForVision2Seq is None:
+            raise ImportError("AutoModelForVision2Seq is not available in this transformers version")
         auto_model = AutoModelForVision2Seq
     else:
         raise NotImplementedError(f"Unknown architecture {config['architectures']}")

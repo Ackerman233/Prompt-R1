@@ -1,0 +1,147 @@
+项目分析结果
+  
+  启动方式: Ray + FSDP + vLLM (GRPO 算法)
+  - 不是 deepspeed / torchrun / accelerate
+  - Ray 做分布式调度，FSDP 做模型分片，vLLM 做 rollout 推理
+  - verl (Volcano Engine RL) 是内嵌的 RL 训练框架
+
+  flash-attn: 已成功安装 2.7.4.post1，项目可以正常运行
+
+  多卡训练: 原脚本默认 8 GPU，通过 Ray 的 --num-gpus 和 trainer.n_gpus_per_node 控制
+
+  ---
+  生成的文件
+  
+  1. run.sh - 主训练脚本
+
+  # 直接运行 (在 GPU 节点上):
+  bash run.sh
+
+  # 自定义参数运行:
+  NUM_GPUS=4 BASE_MODEL=./Qwen/Qwen3-4B bash run.sh
+
+  # 透传 Hydra 参数:
+  bash run.sh trainer.total_epochs=2 data.train_batch_size=64
+
+  关键特性：
+  - 自动激活 conda 环境
+  - 自动启动/清理 Ray
+  - 所有关键参数可通过环境变量配置
+  - 兼容 A100/V100 (通过 TP_SIZE、GPU_MEM_UTIL 调整)
+
+  2. submit.slurm - SLURM 提交脚本
+
+  sbatch submit.slurm
+
+  3. LLM_tool.py 已修改
+
+  API 配置现在支持环境变量，不再硬编码：
+  export LLM_TOOL_BASE_URL="http://your-api:8006/v1"
+  export LLM_TOOL_MODEL="your-model"
+  export LLM_TOOL_API_KEY="your-key"
+
+  ---
+  运行前检查清单
+  
+  ┌───────────────┬────────┬────────────────────────────────┐
+  │     项目      │  状态  │              说明              │
+  ├───────────────┼────────┼────────────────────────────────┤
+  │ flash-attn    │ 已安装 │ 2.7.4.post1                    │
+  ├───────────────┼────────┼────────────────────────────────┤
+  │ verl          │ 已安装 │ editable 模式                  │
+  ├───────────────┼────────┼────────────────────────────────┤
+  │ vllm          │ 已安装 │ 0.8.3                          │
+  ├───────────────┼────────┼────────────────────────────────┤
+  │ Ray           │ 已安装 │ 2.55.1                         │
+  ├───────────────┼────────┼────────────────────────────────┤
+  │ Qwen3-4B 模型 │ 未下载 │ 需要提前下载到 ./Qwen/Qwen3-4B │
+  ├───────────────┼────────┼────────────────────────────────┤
+  │ LLM Tool API  │ 需配置 │ 训练时调用的大模型 API 端点    │
+  └───────────────┴────────┴────────────────────────────────┘
+
+
+   下载模型 (在 GPU 节点或有网络的节点上):
+  cd /opt/data/private/src/Prompt-R1
+  # 方式1: huggingface-cli
+  huggingface-cli download Qwen/Qwen3-4B --local-dir ./Qwen/Qwen3-4B
+
+  # 方式2: git lfs
+  git lfs install
+  git clone https://huggingface.co/Qwen/Qwen3-4B ./Qwen/Qwen3-4B
+
+    日志
+
+  run.sh 已更新，训练日志会输出到 logs/ 目录：
+  logs/Prompt-R1-qwen3-4b_20260523_143000.log
+
+  同时终端也能实时看到输出。
+
+
+算力方面：
+   2×A100 能不能跑？
+
+  结论：能跑，但需要调参。 4B 模型不算大，关键是控制 vLLM 的 KV cache 和 batch size。
+
+  显存估算（A100 80GB × 2）
+
+  ┌───────────────────┬──────────┬──────────────────────────────────┐
+  │       组件        │ 每卡占用 │               说明               │
+  ├───────────────────┼──────────┼──────────────────────────────────┤
+  │ Actor 模型 (bf16) │ ~4GB     │ FSDP 分片到 2 卡                 │
+  ├───────────────────┼──────────┼──────────────────────────────────┤
+  │ Optimizer (Adam)  │ ~8GB     │ FSDP 分片，fp32 states           │
+  ├───────────────────┼──────────┼──────────────────────────────────┤
+  │ Gradients         │ ~4GB     │ FSDP 分片                        │
+  ├───────────────────┼──────────┼──────────────────────────────────┤
+  │ 激活值            │ ~5-10GB  │ gradient checkpointing 已开启    │
+  ├───────────────────┼──────────┼──────────────────────────────────┤
+  │ vLLM KV cache     │ ~35-45GB │ 这是大头！取决于序列长度和 batch │
+  ├───────────────────┼──────────┼──────────────────────────────────┤
+  │ 合计              │ ~56-71GB │ 80GB 留有余量                    │
+  └───────────────────┴──────────┴──────────────────────────────────┘
+
+  建议调整的参数
+
+  原始配置是 8 GPU 的，改 2 GPU 需要：
+
+  # 原始 (8 GPU)
+  NUM_GPUS=8
+  TP_SIZE=8
+  TRAIN_BATCH_SIZE=128
+  GPU_MEM_UTIL=0.6
+  max_prompt_length=8192
+  max_response_length=8192
+
+  # 建议 (2×A100 80GB)
+  NUM_GPUS=2
+  TP_SIZE=2                    # 必须改，不能超过 GPU 数
+  TRAIN_BATCH_SIZE=16          # 从 128 降到 16
+  GPU_MEM_UTIL=0.55            # 留更多显存给训练
+  max_prompt_length=4096       # 从 8192 降到 4096
+  max_response_length=4096     # 从 8192 降到 4096
+  max_response_length_single_turn=512  # 从 1024 降到 512
+
+  另外建议开启 CPU offload 来省显存：
+
+  actor_rollout_ref.actor.fsdp_config.param_offload=True      # 原来是 False
+  actor_rollout_ref.actor.fsdp_config.optimizer_offload=True   # 原来是 False
+  actor_rollout_ref.ref.fsdp_config.param_offload=True         # 已经是 True
+
+  如果 A100 是 40GB 版本
+
+  那就更紧了，还需要进一步降低：
+
+  TRAIN_BATCH_SIZE=8
+  max_prompt_length=2048
+  max_response_length=2048
+  GPU_MEM_UTIL=0.45
+
+  关于"RL 特别需要算力"的说法
+
+  对，但主要是针对大模型（70B+）。Prompt-R1 的巧妙之处在于：
+
+  - 训练的模型小（4B），所以 RL 的 actor/ref/critic 开销不大
+  - 大模型只做推理（通过 API 调用），不参与梯度计算
+  - 真正吃显存的是 vLLM rollout：要同时处理 batch×n_repeat 个长序列
+
+  所以 2×A100 对 4B 模型是够的，关键是把 batch size 和序列长度降下来。如果 OOM，优先降 GPU_MEM_UTIL 和 TRAIN_BATCH_SIZE。

@@ -1,0 +1,110 @@
+  训练输出
+
+  训练产出保存在 checkpoints/Prompt-R1/Prompt-R1-qwen3-4b/ 下：
+
+  checkpoints/Prompt-R1/Prompt-R1-qwen3-4b/
+  ├── global_step_10/
+  │   ├── actor/          # FSDP 分片的 actor 权重
+  │   └── data.pt         # dataloader 状态 (用于断点续训)
+  ├── global_step_20/
+  │   ├── actor/
+  │   └── data.pt
+  ├── ...
+  └── latest_checkpointed_iteration.txt
+
+  训练过程中控制台会输出这些指标（每步）：
+
+  ┌──────────────────────────────┬────────────────────────────┐
+  │             指标             │            含义            │
+  ├──────────────────────────────┼────────────────────────────┤
+  │ actor/entropy_loss           │ 策略熵，越高说明探索越多   │
+  ├──────────────────────────────┼────────────────────────────┤
+  │ actor/pg_loss                │ 策略梯度 loss              │
+  ├──────────────────────────────┼────────────────────────────┤
+  │ actor/pg_clipfrac            │ PPO clip 比例              │
+  ├──────────────────────────────┼────────────────────────────┤
+  │ actor/ppo_kl                 │ 当前策略与旧策略的 KL 散度 │
+  ├──────────────────────────────┼────────────────────────────┤
+  │ val-core/hotpotqa/acc/mean@5 │ 验证集准确率（最重要）     │
+  ├──────────────────────────────┼────────────────────────────┤
+  │ action/ratio                 │ 模型生成 token 占比        │
+  ├──────────────────────────────┼────────────────────────────┤
+  │ actor/reward_kl_penalty      │ KL 惩罚项                  │
+  └──────────────────────────────┴────────────────────────────┘
+
+  ---
+  指标体系
+
+  不止 accuracy，有两套指标：
+
+  训练时的 Reward（用于 RL 优化）
+
+  total_reward = format_reward + answer_reward - 1.0
+
+  - format_reward（格式奖励，0~1.0）：
+    - 中间轮 <think> + <interaction_prompt> 格式正确 → 每轮 +0.4
+    - 最终轮有 <answer> 标签 → +0.25
+    - answer 内容非空 → +0.25
+    - 完整 <think> + <answer> 格式 → +0.1
+  - answer_reward（答案奖励，0~1.0）：
+    - 提取 <answer> 中的内容
+    - 与 ground truth 计算 F1 score（不是 EM）
+
+  评估时的指标（eval_scores.py，4 个维度）
+
+  ┌─────────────────────┬───────────────────────────────────────────────────┬──────────────┐
+  │        指标         │                     计算方式                      │     说明     │
+  ├─────────────────────┼───────────────────────────────────────────────────┼──────────────┤
+  │ Exact Match (EM)    │ 预测答案标准化后完全匹配 ground truth → 1，否则 0 │ 最严格       │
+  ├─────────────────────┼───────────────────────────────────────────────────┼──────────────┤
+  │ F1 Score            │ 预测与 ground truth 的 token 级别 F1              │ 允许部分匹配 │
+  ├─────────────────────┼───────────────────────────────────────────────────┼──────────────┤
+  │ Substring Match     │ ground truth 是预测的子串 → 1                     │ 宽松匹配     │
+  ├─────────────────────┼───────────────────────────────────────────────────┼──────────────┤
+  │ Semantic Similarity │ 用 sentence-transformers 计算语义相似度           │ 语义层面     │
+  └─────────────────────┴───────────────────────────────────────────────────┴──────────────┘
+
+  标准化处理：去冠词(a/an/the)、去标点、统一小写、合并空格。
+
+  ---
+  评估完整流程
+
+  Step 1: 合并 checkpoint
+    model_merge.sh
+    → FSDP 分片权重 → 单个 HuggingFace 模型
+    → 输出: merge_model/Prompt-R1_Qwen3-4B/
+
+  Step 2: 部署模型
+    vllm_serve.sh
+    → vLLM 加载合并后的模型, 监听 localhost:8082
+
+  Step 3: 批量推理
+    batch_inference.py
+    → 读取 dataset/eval_data/*.parquet (12 个评估集)
+    → 对每个问题: 小模型多轮交互 → 提取 <answer>
+    → 输出: prompt-r1-1102/{数据集名}/res.json
+
+  Step 4: 计算指标
+    eval_scores.py
+    → 读取 res.json, 计算 EM/F1/Substring/Semantic
+    → 输出: CSV 汇总表
+
+  评估数据集有 12 个：
+
+  hotpot.parquet          — 多跳问答
+  2WikiMultihopQA.parquet — 多跳问答
+  MusiQue.parquet         — 多跳问答
+  squad_v2_ood.parquet    — 阅读理解
+  triviaqa_ood.parquet    — 知识问答
+  PopQA.parquet           — 知识问答
+  squad_v2_ood.parquet    — 阅读理解
+  triviaqa_ood.parquet    — 知识问答
+  PopQA.parquet           — 知识问答
+  gsm8k.parquet           — 数学
+  MathQA_ood.parquet      — 数学
+  DAPO-Math.parquet       — 数学
+  BookSum.parquet         — 摘要
+  Xsum_ood.parquet        — 摘要
+  WritingPrompts.parquet  — 写作
+
+  核心看的是 EM（准确率）和 F1，这两个是论文报告的主要指标。

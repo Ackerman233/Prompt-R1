@@ -8,9 +8,9 @@ import asyncio
 from openai import AsyncOpenAI  # 改用异步客户端
 
 
-API_KEY = "EMPTY"
-MODEL = "gpt-oss-20b"
-BASE_URL = "http://192.168.80.1:8006/v1"
+API_KEY = os.environ.get("LLM_TOOL_API_KEY", "EMPTY")
+MODEL = os.environ.get("LLM_TOOL_MODEL", "gpt-oss-20b")
+BASE_URL = os.environ.get("LLM_TOOL_BASE_URL", "http://192.168.80.1:8006/v1")
 
 class LLM_Tool(BaseTool):
     # 工具的基本元数据

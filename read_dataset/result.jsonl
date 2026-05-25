@@ -1,0 +1,18 @@
+{'data_source': 'hotpotqa/hotpot_qa', 'prompt': [
+    {'content': "Question: Who was the screenwriter for Wit?\nFirst, provide a simple explanation of the question and give it to the large language model for a more accurate answer. Focus on explaining the question without deep reasoning in the first step. After receiving the response, think about the large language model's response, and by interacting with the large language model again and again, arrive at the final answer. Proceed step by step with the following rules:\n1. Only in the first step, provide a brief explanation of the question and give it to the large language model:\n   
+    <think>(Brief thinking must not be over 80 words)</think>\n   
+    <interaction_prompt>(give the question and its explanation to the large language model)
+    </interaction_prompt>\n2. After the first step, in each interaction with the large language model, write:\n   
+    <think>(your reasoning for the receiving response and question)</think>\n   
+    <interaction_prompt>(new request to refine or validate the answer)
+    </interaction_prompt>\n3. Each <interaction_prompt> must build on what came before. Do not just repeat the same content. Let the content of the 
+    <interaction_prompt>...</interaction_prompt> evolve naturally (for example: outline → add details → refine → check). \n4. Continue producing think within 
+    <think></think> and call tool within <interaction_prompt></interaction_prompt> until the answer is ready.\n5. Once the answer is complete, write:\n   
+    <think>(final reasoning with the <interaction_response> and question)</think>\n   
+    <answer>(final answer for the question)</answer>", 
+    'role': 'user'
+    }
+  ], 'ability': 'multihop_qa', 'reward_model': {'ground_truth': ['Emma Thompson', 'Dame Emma Thompson'
+    ], 'style': 'rule'
+  }
+}

@@ -1,0 +1,58 @@
+问题很清楚了，有 两个严重的性能问题：
+
+  问题 1：flash-attn 没有生效（最关键）
+  Flash Attention 2 only supports torch.float16 and torch.bfloat16 dtypes,
+  but the current dype in Qwen3ForCausalLM is torch.float32
+  Actor 模型默认用 fp32 加载，flash-attn 要求 fp16/bf16，所以回退到了普通 attention，速度差很多倍。
+
+  问题 2：vLLM 回退到 Transformers 实现
+  Qwen3ForCausalLM has no vLLM implementation, falling back to Transformers implementation
+  vLLM 0.8.3 没有 Qwen3 的原生实现，推理用了较慢的 Transformers 后端。
+
+  从日志的 timing 数据看，生成占了绝大部分时间：timing_s/gen:115.583 / timing_s/step:154.433（75%）。
+
+  修复问题 1（最简单有效）——在 run.sh 里加上 model_dtype=bf16：
+
+  vLLM 0.8.3 没有 Qwen3 模型支持，但 Qwen3 和 Qwen2 架构基本一样。可以直接注册映射：
+
+  Read 1 file (ctrl+o to expand)
+
+● Update(envs/promptr1/lib/python3.12/site-packages/vllm/model_executor/models/registry.py)
+  ⎿  Added 1 line
+      100      "PhiMoEForCausalLM": ("phimoe", "PhiMoEForCausalLM"),
+      101      "QWenLMHeadModel": ("qwen", "QWenLMHeadModel"),
+      102      "Qwen2ForCausalLM": ("qwen2", "Qwen2ForCausalLM"),
+      103 +    "Qwen3ForCausalLM": ("qwen2", "Qwen2ForCausalLM"),                                                                                 
+      104      "Qwen2MoeForCausalLM": ("qwen2_moe", "Qwen2MoeForCausalLM"),
+      105      "RWForCausalLM": ("falcon", "FalconForCausalLM"),
+      106      "StableLMEpochForCausalLM": ("stablelm", "StablelmForCausalLM"),
+
+  Searched for 1 pattern, read 1 file (ctrl+o to expand)
+
+● Update(envs/promptr1/lib/python3.12/site-packages/vllm/model_executor/models/registry.py)
+  ⎿  Added 1 line
+      138      "Phi3ForCausalLM": ("phi3", "Phi3ForCausalLM"),
+      139      "Qwen2Model": ("qwen2", "Qwen2EmbeddingModel"),
+      140      "Qwen2ForCausalLM": ("qwen2", "Qwen2ForCausalLM"),
+      141 +    "Qwen3ForCausalLM": ("qwen2", "Qwen2ForCausalLM"),                                                                                 
+      142      "Qwen2ForRewardModel": ("qwen2_rm", "Qwen2ForRewardModel"),
+      143      "Qwen2ForProcessRewardModel": ("qwen2_rm", "Qwen2ForProcessRewardModel"),
+      144      "TeleChat2ForCausalLM": ("telechat2", "TeleChat2ForCausalLM"),
+
+● 确认一下最终的 run.sh 关键配置：
+
+  Searched for 1 pattern (ctrl+o to expand)
+
+● 总结这次修复的两个问题：
+
+  修复 1：model_dtype=bf16（加入 run.sh）
+  - 之前模型用 fp32 加载，flash-attn 不支持 fp32 → 回退到普通 attention
+  - 改成 bf16 后 flash-attn 生效，训练速度预计提升 3-5 倍
+  - 同时模型参数内存减半
+
+  修复 2：vLLM 注册 Qwen3 → Qwen2（修改 vLLM registry）
+  - vLLM 0.8.3 没有 Qwen3 原生支持，回退到慢速 Transformers 后端
+  - Qwen3 和 Qwen2 架构基本一致，直接映射到 vLLM 的 Qwen2 实现
+  - 推理生成速度预计提升 2-5 倍
+
+  两项修复叠加，总训练时间应该从 ~150 小时降到 ~30-50 小时。可以重新提交了。

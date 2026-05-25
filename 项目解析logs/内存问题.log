@@ -1,0 +1,18 @@
+系统内存 (CPU RAM) 不够，OOM 被 Ray 杀掉了。
+
+  关键信息：
+  Memory on the node was 51.30GB / 54.00GB (0.950022)
+  Top memory users:
+    PID 3091  22.16GB  ray::WorkerDict.actor_rollout_generate_sequences
+    PID 3246  22.16GB  ray::WorkerDict.actor_rollout_generate_sequences
+
+  两个 worker 各占 ~22GB 系统内存，加起来 44GB，加上 Ray 框架和其他进程，总共超过 51GB 触发了 95% 的 OOM 阈值。
+
+  原因是 run.sh 里开启了 CPU offloading：
+  - param_offload=True — 模型参数 offload 到 CPU
+  - optimizer_offload=True — 优化器状态 offload 到 CPU
+
+  Qwen3-4B 是 4B 参数，fp32 下每个 worker 需要 ~16GB CPU 内存存参数+优化器，两个 worker 就是 32GB+。
+
+  解决方案：提交任务时申请更多系统内存（建议 128GB）。如果集群不能调内存，可以尝试降低 vLLM 的 gpu_memory_utilization（比如从 0.55 降到 0.4），减少 vLLM
+  在 CPU 端的缓冲区占用。

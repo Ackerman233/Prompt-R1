@@ -1,0 +1,15 @@
+# Python cache
+__pycache__/
+
+
+datasets/
+checkpoints/
+logs/
+outputs/
+Qwen/
+
+
+
+*.zip
+*.tar
+*.tar.gz
